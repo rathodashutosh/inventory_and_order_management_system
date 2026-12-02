@@ -9,24 +9,23 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     services:
-      mysql:
-        image: mysql:8.0
+      postgres:
+        image: postgres:16
         env:
-          MYSQL_ROOT_PASSWORD: root_pass
-          MYSQL_DATABASE: inventory_test
-          MYSQL_USER: inventory
-          MYSQL_PASSWORD: inventory_pass
+          POSTGRES_USER: inventory
+          POSTGRES_PASSWORD: inventory_pass
+          POSTGRES_DB: inventory_test
         ports:
-          - 3306:3306
+          - 5432:5432
         options: >-
-          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot_pass"
+          --health-cmd="pg_isready -U inventory -d inventory_test"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=15
 
     env:
-      DATABASE_URL: mysql+pymysql://inventory:inventory_pass@127.0.0.1:3306/inventory_test
-      TEST_DATABASE_URL: mysql+pymysql://inventory:inventory_pass@127.0.0.1:3306/inventory_test
+      DATABASE_URL: postgresql+psycopg://inventory:inventory_pass@127.0.0.1:5432/inventory_test
+      TEST_DATABASE_URL: postgresql+psycopg://inventory:inventory_pass@127.0.0.1:5432/inventory_test
 
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +42,7 @@ jobs:
         working-directory: backend
         run: uv run ruff check app tests
 
-      - name: Run Alembic migrations against MySQL
+      - name: Run Alembic migrations against PostgreSQL
         working-directory: backend
         run: uv run alembic upgrade head
 
@@ -78,34 +77,62 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-  docker-and-e2e:
+  e2e:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: inventory
+          POSTGRES_PASSWORD: inventory_pass
+          POSTGRES_DB: inventory_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U inventory -d inventory_e2e"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+
+    env:
+      DATABASE_URL: postgresql+psycopg://inventory:inventory_pass@127.0.0.1:5432/inventory_e2e
+
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build and boot full Docker Compose stack
-        run: docker compose up -d --build --wait
-
-      - name: Verify API health
-        run: curl -fsS http://localhost:8080/api/health
-
-      - name: Replay 10-unit oversell demo
-        run: python3 scripts/demo_oversell.py --base-url http://localhost:8080
+      - uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
 
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Run Playwright E2E tests
+      - name: Start backend API
+        working-directory: backend
+        run: |
+          uv sync
+          uv run alembic upgrade head
+          nohup uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 >/tmp/backend.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8000/api/health; then break; fi
+            sleep 1
+          done
+
+      - name: Replay 10-unit oversell demo
+        run: python3 scripts/demo_oversell.py --base-url http://127.0.0.1:8000
+
+      - name: Start frontend dev server and run Playwright E2E
         working-directory: frontend
         env:
-          PLAYWRIGHT_BASE_URL: http://localhost:8080
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:5173
         run: |
           npm ci
           npx playwright install --with-deps chromium
+          nohup npm run dev -- --host 127.0.0.1 --port 5173 >/tmp/frontend.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:5173 >/dev/null; then break; fi
+            sleep 1
+          done
           npx playwright test
-
-      - name: Tear down stack
-        if: always()
-        run: docker compose down -v

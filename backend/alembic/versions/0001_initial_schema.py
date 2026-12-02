@@ -9,16 +9,13 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
-from sqlalchemy.dialects import mysql
 
 revision: str = "0001_initial"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-PK_TYPE = sa.BigInteger().with_variant(mysql.BIGINT(unsigned=True), "mysql").with_variant(
-    sa.Integer(), "sqlite"
-)
+PK_TYPE = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
 
 
 def upgrade() -> None:
@@ -46,7 +43,6 @@ def upgrade() -> None:
         sa.CheckConstraint("reorder_level >= 0", name="chk_products_reorder_non_negative"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("sku"),
-        mysql_engine="InnoDB",
     )
     op.create_index("ix_products_name", "products", ["name"], unique=False)
 
@@ -76,7 +72,6 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("idempotency_key"),
-        mysql_engine="InnoDB",
     )
     op.create_index(
         "ix_orders_status_created_at", "orders", ["status", "created_at"], unique=False
@@ -93,7 +88,6 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["product_id"], ["products.id"], ondelete="RESTRICT"),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("order_id", "product_id", name="uq_order_items_order_product"),
-        mysql_engine="InnoDB",
     )
 
     op.create_table(
@@ -118,7 +112,6 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["order_id"], ["orders.id"], ondelete="RESTRICT"),
         sa.ForeignKeyConstraint(["product_id"], ["products.id"], ondelete="RESTRICT"),
         sa.PrimaryKeyConstraint("id"),
-        mysql_engine="InnoDB",
     )
     op.create_index(
         "ix_stock_movements_product_created_at",

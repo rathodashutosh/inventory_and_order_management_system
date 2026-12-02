@@ -2,15 +2,13 @@
 name = "inventory-order-backend"
 version = "0.1.0"
 description = "Inventory and Order Management System FastAPI backend"
-readme = "../README.md"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.14.0",
-    "cryptography>=43.0.0",
     "fastapi>=0.115.0",
+    "psycopg[binary]>=3.2.0",
     "pydantic>=2.10.0",
     "pydantic-settings>=2.6.0",
-    "pymysql>=1.1.1",
     "sqlalchemy>=2.0.36",
     "uvicorn[standard]>=0.32.0",
 ]

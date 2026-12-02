@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.exc import OperationalError
 
+from app.config import normalize_database_url
 from app.db import is_retryable_db_error
 from app.errors import (
     ConflictError,
@@ -21,6 +22,35 @@ from app.schemas import (
     StockReceiptCreate,
 )
 from app.services import order_service
+
+
+class _FakePgError(Exception):
+    def __init__(self, sqlstate: str, message: str = "pg error") -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
+def test_normalize_database_url() -> None:
+    assert (
+        normalize_database_url("postgres://user:pass@dpg-123.oregon-postgres.render.com/appdb")
+        == "postgresql+psycopg://user:pass@dpg-123.oregon-postgres.render.com/appdb"
+    )
+    assert (
+        normalize_database_url("postgresql://user:pass@localhost:5432/appdb?sslmode=require")
+        == "postgresql+psycopg://user:pass@localhost:5432/appdb?sslmode=require"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg://user:pass@localhost:5432/appdb")
+        == "postgresql+psycopg://user:pass@localhost:5432/appdb"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg2://user:pass@localhost:5432/appdb")
+        == "postgresql+psycopg://user:pass@localhost:5432/appdb"
+    )
+    assert (
+        normalize_database_url("sqlite+pysqlite:///:memory:")
+        == "sqlite+pysqlite:///:memory:"
+    )
 
 
 def test_product_create_validation() -> None:
@@ -102,19 +132,21 @@ def test_domain_errors_structure() -> None:
 
 
 def test_is_retryable_db_error() -> None:
-    deadlock_orig = Exception(1213, "Deadlock found")
-    lock_wait_orig = Exception(1205, "Lock wait timeout")
-    other_orig = Exception(1062, "Duplicate entry")
+    deadlock_orig = _FakePgError("40P01", "deadlock detected")
+    serialization_orig = _FakePgError("40001", "could not serialize access")
+    lock_wait_orig = _FakePgError("55P03", "lock not available")
+    unique_orig = _FakePgError("23505", "duplicate key value")
 
     assert is_retryable_db_error(OperationalError("stmt", {}, deadlock_orig)) is True
+    assert is_retryable_db_error(OperationalError("stmt", {}, serialization_orig)) is True
     assert is_retryable_db_error(OperationalError("stmt", {}, lock_wait_orig)) is True
-    assert is_retryable_db_error(OperationalError("stmt", {}, other_orig)) is False
+    assert is_retryable_db_error(OperationalError("stmt", {}, unique_orig)) is False
     assert is_retryable_db_error(ValueError("not operational")) is False
 
 
 def test_confirm_order_retries_on_deadlock_then_succeeds() -> None:
     mock_db = MagicMock()
-    deadlock = OperationalError("SELECT", {}, Exception(1213, "Deadlock"))
+    deadlock = OperationalError("SELECT", {}, _FakePgError("40P01", "deadlock detected"))
 
     now = datetime.now(UTC).replace(tzinfo=None)
     order = Order(
@@ -132,7 +164,6 @@ def test_confirm_order_retries_on_deadlock_then_succeeds() -> None:
     order.items = [item]
     item.product = product
 
-    # First two attempts raise deadlock inside get_order_by_id, third succeeds
     call_count = {"n": 0}
 
     def fake_get_order(_db, _oid, *, for_update=False, with_items=True):
@@ -162,7 +193,7 @@ def test_confirm_order_retries_on_deadlock_then_succeeds() -> None:
 
 def test_confirm_order_returns_503_after_exhausting_retries() -> None:
     mock_db = MagicMock()
-    deadlock = OperationalError("SELECT", {}, Exception(1213, "Deadlock"))
+    deadlock = OperationalError("SELECT", {}, _FakePgError("40P01", "deadlock detected"))
 
     with (
         patch("app.services.order_service.order_repo.get_order_by_id", side_effect=deadlock),

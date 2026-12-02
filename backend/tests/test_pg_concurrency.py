@@ -4,23 +4,26 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select
 
+from app.config import normalize_database_url
 from app.db import create_session_factory
 from app.models import MovementReason, Order, OrderItem, OrderStatus, Product, StockMovement
 from app.services.reconciliation_service import find_stock_mismatches
 from tests.conftest import get_test_database_url
 
 
-def _require_mysql() -> None:
-    url = get_test_database_url()
-    if not url.startswith("mysql"):
-        pytest.skip("MySQL concurrency tests require TEST_DATABASE_URL pointing to MySQL")
+def _require_postgres() -> None:
+    url = normalize_database_url(get_test_database_url())
+    if not url.startswith("postgresql"):
+        pytest.skip(
+            "PostgreSQL concurrency tests require TEST_DATABASE_URL pointing to PostgreSQL"
+        )
 
 
 def test_parallel_oversell_10_units_5_orders_of_7(
     client: TestClient, db_engine: Engine
 ) -> None:
     """Plan gate test: 10 units, 5 draft orders of 7 units confirmed simultaneously."""
-    _require_mysql()
+    _require_postgres()
 
     product = client.post(
         "/api/products",
@@ -75,7 +78,7 @@ def test_20_parallel_confirmations_never_oversell(
     client: TestClient, db_engine: Engine
 ) -> None:
     """20 parallel confirmations competing for 15 units (2 units per order)."""
-    _require_mysql()
+    _require_postgres()
 
     product = client.post(
         "/api/products",
@@ -118,7 +121,7 @@ def test_opposite_line_order_parallel_confirm_no_deadlocks(
     client: TestClient, db_engine: Engine
 ) -> None:
     """Confirm orders sharing products in opposite line order simultaneously without deadlock."""
-    _require_mysql()
+    _require_postgres()
 
     prod_a = client.post(
         "/api/products",
@@ -137,7 +140,6 @@ def test_opposite_line_order_parallel_confirm_no_deadlocks(
         json={"product_id": prod_b["id"], "quantity": 100, "note": "Seed B"},
     )
 
-    # Create orders directly with opposite insertion order on order_items as well
     session_factory = create_session_factory(db_engine)
     order_ids: list[int] = []
     with session_factory() as db:
@@ -172,7 +174,6 @@ def test_opposite_line_order_parallel_confirm_no_deadlocks(
 
     with session_factory() as db:
         assert find_stock_mismatches(db) == []
-        # Verify Product rows exist and are consistent
         assert db.execute(select(func.count(Product.id))).scalar_one() == 2
 
 
@@ -180,7 +181,7 @@ def test_parallel_idempotent_confirm_same_order(
     client: TestClient, db_engine: Engine
 ) -> None:
     """Confirming the same order from 10 threads simultaneously deducts stock only once."""
-    _require_mysql()
+    _require_postgres()
 
     product = client.post(
         "/api/products",

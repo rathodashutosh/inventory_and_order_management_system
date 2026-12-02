@@ -12,12 +12,9 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.mysql import BIGINT
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-PrimaryKeyType = BigInteger().with_variant(BIGINT(unsigned=True), "mysql").with_variant(
-    Integer, "sqlite"
-)
+PrimaryKeyType = BigInteger().with_variant(Integer, "sqlite")
 
 
 class Base(DeclarativeBase):
@@ -41,7 +38,6 @@ class Product(Base):
     __table_args__ = (
         CheckConstraint("quantity_on_hand >= 0", name="chk_products_qty_non_negative"),
         CheckConstraint("reorder_level >= 0", name="chk_products_reorder_non_negative"),
-        {"mysql_engine": "InnoDB"},
     )
 
     id: Mapped[int] = mapped_column(PrimaryKeyType, primary_key=True, autoincrement=True)
@@ -76,7 +72,6 @@ class Order(Base):
             name="chk_orders_status",
         ),
         Index("ix_orders_status_created_at", "status", "created_at"),
-        {"mysql_engine": "InnoDB"},
     )
 
     id: Mapped[int] = mapped_column(PrimaryKeyType, primary_key=True, autoincrement=True)
@@ -114,7 +109,6 @@ class OrderItem(Base):
     __table_args__ = (
         CheckConstraint("quantity > 0", name="chk_order_items_qty_positive"),
         UniqueConstraint("order_id", "product_id", name="uq_order_items_order_product"),
-        {"mysql_engine": "InnoDB"},
     )
 
     id: Mapped[int] = mapped_column(PrimaryKeyType, primary_key=True, autoincrement=True)
@@ -139,7 +133,6 @@ class StockMovement(Base):
             name="chk_stock_movements_reason",
         ),
         Index("ix_stock_movements_product_created_at", "product_id", "created_at"),
-        {"mysql_engine": "InnoDB"},
     )
 
     id: Mapped[int] = mapped_column(PrimaryKeyType, primary_key=True, autoincrement=True)

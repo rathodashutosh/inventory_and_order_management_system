@@ -6,24 +6,27 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, normalize_database_url
 
-MYSQL_RETRYABLE_ERROR_CODES = frozenset({1205, 1213})
+# PostgreSQL SQLSTATE codes for transient concurrency/locking contention:
+# 40001 = serialization_failure, 40P01 = deadlock_detected, 55P03 = lock_not_available
+POSTGRES_RETRYABLE_SQLSTATES = frozenset({"40001", "40P01", "55P03"})
 
 
 def create_db_engine(
     database_url: str,
-    pool_size: int = 10,
-    max_overflow: int = 20,
+    pool_size: int = 5,
+    max_overflow: int = 10,
     pool_recycle: int = 1800,
 ) -> Engine:
-    """Create a SQLAlchemy engine tuned for MySQL InnoDB or SQLite test runs."""
-    is_sqlite = database_url.startswith("sqlite")
+    """Create a SQLAlchemy engine tuned for PostgreSQL (psycopg3) or SQLite test runs."""
+    normalized_url = normalize_database_url(database_url)
+    is_sqlite = normalized_url.startswith("sqlite")
     kwargs: dict[str, Any] = {"future": True}
 
     if is_sqlite:
         kwargs["connect_args"] = {"check_same_thread": False}
-        if ":memory:" in database_url:
+        if ":memory:" in normalized_url:
             kwargs["poolclass"] = StaticPool
     else:
         kwargs.update(
@@ -32,11 +35,11 @@ def create_db_engine(
                 "pool_size": pool_size,
                 "max_overflow": max_overflow,
                 "pool_recycle": pool_recycle,
-                "isolation_level": "REPEATABLE READ",
+                "isolation_level": "READ COMMITTED",
             }
         )
 
-    engine = create_engine(database_url, **kwargs)
+    engine = create_engine(normalized_url, **kwargs)
 
     if is_sqlite:
         @event.listens_for(engine, "connect")
@@ -81,15 +84,11 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def is_retryable_db_error(exc: Exception) -> bool:
-    """Return True for MySQL lock-wait timeout (1205) and deadlock (1213) errors."""
+    """Return True for PostgreSQL deadlock, serialization, or lock-not-available errors."""
     if not isinstance(exc, OperationalError):
         return False
     orig = getattr(exc, "orig", None)
-    args = getattr(orig, "args", ())
-    if not args:
+    if orig is None:
         return False
-    try:
-        code = int(args[0])
-    except (TypeError, ValueError):
-        return False
-    return code in MYSQL_RETRYABLE_ERROR_CODES
+    sqlstate = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return isinstance(sqlstate, str) and sqlstate in POSTGRES_RETRYABLE_SQLSTATES

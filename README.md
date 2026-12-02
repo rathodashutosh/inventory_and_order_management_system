@@ -1,31 +1,56 @@
 # Inventory and Order Management System
 
-A full-stack inventory and order management application built with **React 18 (Vite + TypeScript + Tailwind CSS)**, **FastAPI**, **SQLAlchemy 2.x + Alembic**, and **MySQL 8 (InnoDB)**, designed to prevent overselling under concurrent order confirmations.
+A full-stack inventory and order management application built with **React 18 (Vite + TypeScript + Tailwind CSS)**, **FastAPI**, **SQLAlchemy 2.x + Alembic**, **Psycopg 3**, and **PostgreSQL**, designed to prevent overselling under concurrent order confirmations.
 
 ## Architecture
 
-- **Frontend (`frontend/`)**: React 18 SPA served by Nginx. Screens: Dashboard, Product Catalogue, Stock Receipts, Orders List, Order Builder & Detail, and Stock Movement History.
+- **Frontend (`frontend/`)**: React 18 SPA with Dashboard, Product Catalogue, Stock Receipts, Orders List, Order Builder & Detail, and Stock Movement History.
 - **Backend (`backend/`)**: Layered FastAPI application (`routers` -> `services` -> `repositories`), structured JSON logging with `X-Request-ID`, unified error format (`{ code, message, details }`), and Alembic migrations.
-- **Database**: MySQL 8 (InnoDB) with `products`, `orders`, `order_items`, and `stock_movements` tables, enforced by `CHECK(quantity_on_hand >= 0)`, `UNIQUE(order_id, product_id)`, and locking reads (`SELECT ... FOR UPDATE`) ordered deterministically by `product_id`.
-- **Infrastructure (`infra/terraform/` & `.github/workflows/`)**: Docker Compose for local development, Terraform IaC for AWS ECS Fargate + ALB + RDS MySQL + Secrets Manager + CloudWatch alarms, and GitHub Actions CI/CD.
+- **Database**: PostgreSQL with `products`, `orders`, `order_items`, and `stock_movements` tables, enforced by `CHECK(quantity_on_hand >= 0)`, `CHECK(quantity > 0)`, `UNIQUE(order_id, product_id)`, and locking reads (`SELECT ... FOR UPDATE`) ordered deterministically by `product_id`.
 
-## Quickstart (Docker Compose)
+## Deploying on Render (Free Tier, Native Python + Static Site)
 
-```bash
-docker compose up -d --build
-```
+### 1. Create Managed PostgreSQL (Free)
 
-- Web UI: `http://localhost:8080`
-- Backend API & OpenAPI docs: `http://localhost:8000/api/docs`
-- Health check: `http://localhost:8080/api/health`
+- Create a new **PostgreSQL** database on Render (Free plan).
+- Copy its **Internal Database URL** (for the backend service in the same region). The backend automatically normalizes Render's `postgres://` or `postgresql://` URL to `postgresql+psycopg://`.
 
-To replay the worked oversell scenario (10 units on hand, two concurrent orders of 7 units):
+### 2. Deploy Backend Web Service (Python Runtime, No Docker)
 
-```bash
-python3 scripts/demo_oversell.py --base-url http://localhost:8080
-```
+- **Service Type:** Web Service
+- **Runtime:** Python 3
+- **Root Directory:** `backend`
+- **Build Command:**
+  ```bash
+  pip install -r requirements.txt
+  ```
+- **Start Command:**
+  ```bash
+  alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+  ```
+- **Health Check Path:** `/api/health`
+- **Environment Variables:**
+  - `DATABASE_URL` = *(paste Render Internal Database URL)*
+  - `PYTHON_VERSION` = `3.12.7`
+  - `LOG_LEVEL` = `INFO`
+  - `DB_POOL_SIZE` = `5`
+  - `DB_MAX_OVERFLOW` = `10`
+  - `CORS_ORIGINS` = *(leave empty if using Render Static Site rewrite rules below, or set to your frontend origin)*
 
-## Local Development (Without Docker)
+### 3. Deploy Frontend Static Site (Free)
+
+- **Service Type:** Static Site
+- **Root Directory:** `frontend`
+- **Build Command:**
+  ```bash
+  npm install && npm run build
+  ```
+- **Publish Directory:** `dist`
+- **Redirects / Rewrites (in Render Static Site settings):**
+  1. Source: `/api/*` -> Destination: `https://<your-backend-service>.onrender.com/api/*` -> Action: **Rewrite**
+  2. Source: `/*` -> Destination: `/index.html` -> Action: **Rewrite**
+
+## Local Development
 
 ### Backend
 
@@ -33,7 +58,7 @@ python3 scripts/demo_oversell.py --base-url http://localhost:8080
 cd backend
 uv sync
 cp .env.example .env
-# Ensure DATABASE_URL points to your MySQL 8 instance
+# Set DATABASE_URL to your PostgreSQL instance (or sqlite+pysqlite:///./dev_inventory.db)
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
 ```
@@ -47,6 +72,13 @@ npm run dev
 ```
 
 Vite proxies `/api/*` requests to `http://localhost:8000`.
+
+### Seed Sample Data & Replay Oversell Demo
+
+```bash
+python3 scripts/seed_sample_data.py --base-url http://127.0.0.1:8000
+python3 scripts/demo_oversell.py --base-url http://127.0.0.1:8000
+```
 
 ## API Endpoints
 
@@ -78,13 +110,13 @@ uv run ruff check app tests
 uv run pytest -v
 ```
 
-To run the MySQL row-locking concurrency, deadlock, idempotency, and reconciliation tests against a live MySQL 8 database:
+To run the PostgreSQL row-locking concurrency, deadlock, idempotency, and reconciliation tests against a live PostgreSQL database:
 
 ```bash
-TEST_DATABASE_URL="mysql+pymysql://inventory:inventory_pass@127.0.0.1:3306/inventory_test" uv run pytest -v
+TEST_DATABASE_URL="postgresql+psycopg://inventory:inventory_pass@127.0.0.1:5432/inventory_test" uv run pytest -v
 ```
 
-Nightly or on-demand stock reconciliation check (`SUM(stock_movements.change_qty) == products.quantity_on_hand`):
+Stock reconciliation check (`SUM(stock_movements.change_qty) == products.quantity_on_hand`):
 
 ```bash
 cd backend && uv run python -m app.reconcile
@@ -97,20 +129,4 @@ cd frontend
 npm run lint
 npm test
 npm run build
-
-# Playwright E2E (with full stack running on :8080 or :5173)
-npx playwright test
 ```
-
-## AWS Deployment (Terraform + GitHub Actions)
-
-1. Provision infrastructure with Terraform:
-
-   ```bash
-   cd infra/terraform
-   terraform init
-   terraform apply -var="acm_certificate_arn=<your-acm-cert-arn>"
-   ```
-
-2. Configure repository variables (`AWS_ROLE_ARN`, `ECS_NETWORK_CONFIG`) in GitHub Actions.
-3. Pushes to `main` via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) build and push both images to Amazon ECR, run `alembic upgrade head` as a one-off ECS Fargate task, and perform a rolling update on both ECS services.
