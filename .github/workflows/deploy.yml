@@ -1,0 +1,62 @@
+name: Deploy to AWS ECS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  PROJECT_NAME: inventory-order
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ vars.AWS_ROLE_ARN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push backend and frontend images
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t "$REGISTRY/${PROJECT_NAME}-backend:$IMAGE_TAG" ./backend
+          docker push "$REGISTRY/${PROJECT_NAME}-backend:$IMAGE_TAG"
+          docker build -t "$REGISTRY/${PROJECT_NAME}-frontend:$IMAGE_TAG" ./frontend
+          docker push "$REGISTRY/${PROJECT_NAME}-frontend:$IMAGE_TAG"
+
+      - name: Run Alembic migration as one-off ECS task
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          TASK_ARN=$(aws ecs run-task \
+            --cluster "${PROJECT_NAME}-cluster" \
+            --task-definition "${PROJECT_NAME}-backend" \
+            --launch-type FARGATE \
+            --network-configuration "${{ vars.ECS_NETWORK_CONFIG }}" \
+            --overrides '{"containerOverrides":[{"name":"backend","command":["alembic","upgrade","head"]}]}' \
+            --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster "${PROJECT_NAME}-cluster" --tasks "$TASK_ARN"
+          EXIT_CODE=$(aws ecs describe-tasks --cluster "${PROJECT_NAME}-cluster" --tasks "$TASK_ARN" --query 'tasks[0].containers[0].exitCode' --output text)
+          test "$EXIT_CODE" = "0"
+
+      - name: Roll out backend and frontend ECS services
+        run: |
+          aws ecs update-service --cluster "${PROJECT_NAME}-cluster" --service "${PROJECT_NAME}-backend" --force-new-deployment
+          aws ecs update-service --cluster "${PROJECT_NAME}-cluster" --service "${PROJECT_NAME}-frontend" --force-new-deployment
+          aws ecs wait services-stable --cluster "${PROJECT_NAME}-cluster" --services "${PROJECT_NAME}-backend" "${PROJECT_NAME}-frontend"
